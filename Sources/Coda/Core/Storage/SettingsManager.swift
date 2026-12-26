@@ -487,8 +487,9 @@ final class SettingsManager: ObservableObject {
 
     static let mainWindowAmbientBackgroundIntensityRange = 0.5...1.5
 
-    /// Retained for compatibility with existing views and older sync records.
-    @Published private(set) var showMainWindowAmbientBackground = false
+    /// Blurred-artwork ambient background across the whole interface
+    /// (Apple Music style). On by default; a stored choice wins.
+    @Published private(set) var showMainWindowAmbientBackground = true
 
     /// Multiplier applied to the main interface's artwork tint.
     @Published var mainWindowAmbientBackgroundIntensity: Double {
@@ -555,7 +556,8 @@ final class SettingsManager: ObservableObject {
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
         wideCoverFlowEnabled = defaults.object(forKey: Keys.wideCoverFlowEnabled) as? Bool ?? true
-        defaults.set(false, forKey: Keys.mainWindowAmbientBackground)
+        showMainWindowAmbientBackground =
+            defaults.object(forKey: Keys.mainWindowAmbientBackground) as? Bool ?? true
         let storedAmbientBackgroundIntensity = defaults.object(
             forKey: Keys.mainWindowAmbientBackgroundIntensity
         ) as? Double ?? 1

@@ -182,7 +182,7 @@ struct SyncTests {
         ]))
         #expect(settings.appearance == .auto)
         #expect(settings.verbatimLyrics)
-        #expect(!settings.showMainWindowAmbientBackground)
+        #expect(settings.showMainWindowAmbientBackground)
     }
 
     @Test(arguments: ["invalid-bookmark", "deleted-folder", "invalid-manifest"])

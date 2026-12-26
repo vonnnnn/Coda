@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Design tokens: color, radius, spacing, layout metrics.
 enum Theme {
-    /// NetEase red, tuned slightly warmer for macOS.
-    static let accent = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
-    static let accentDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
+    /// Apple Music red, matching the Infinity-style layout.
+    static let accent = Color(red: 0.980, green: 0.176, blue: 0.282) // #FA2D48
+    static let accentDeep = Color(red: 0.843, green: 0.000, blue: 0.082) // #D70015
 
     /// Shared translucent surface for the iPad navigation and playback bars.
     static let barMaterial: Material = .regular
@@ -43,8 +43,8 @@ enum Theme {
         static let small: CGFloat = 6
         static let standard: CGFloat = 8
         static let large: CGFloat = 12
-        /// Playlist and album covers, matching the home radar cards.
-        static let cover: CGFloat = 22
+        /// Playlist and album covers: Apple Music's tighter corner.
+        static let cover: CGFloat = 12
         /// Small square artist portraits (shelves, grids, report tiles).
         static let artist: CGFloat = 12
         static let panel: CGFloat = 20

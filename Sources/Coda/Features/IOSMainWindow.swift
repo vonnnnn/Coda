@@ -1045,7 +1045,9 @@ public struct IOSMainWindow: View {
                     if settings.showMainWindowAmbientBackground {
                         MainWindowAmbientBackground(
                             colors: artworkStore.colors,
-                            intensity: settings.mainWindowAmbientBackgroundIntensity
+                            intensity: settings.mainWindowAmbientBackgroundIntensity,
+                            artwork: artworkStore.artwork,
+                            trackID: artworkStore.trackID
                         )
                         .ignoresSafeArea()
                     }
