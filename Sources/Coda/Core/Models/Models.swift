@@ -686,6 +686,23 @@ extension String {
         components.percentEncodedQuery = items.joined(separator: "&")
         return components.url
     }
+
+    /// NetEase's image CDN crops server-side to any `param=<w>y<h>`
+    /// rectangle, so a tall rectangle yields the immersive lock-screen
+    /// artwork directly — no on-device canvas composition. Only the
+    /// NetEase hosts honour it; other CDNs return nil here.
+    func neteaseVerticalCoverURL(width: Int = 860, height: Int = 1864) -> URL? {
+        guard width > 0, height > width, var components = URLComponents(string: self) else { return nil }
+        let host = components.host?.lowercased() ?? ""
+        guard host == "music.126.net" || host.hasSuffix(".music.126.net") else { return nil }
+        if components.scheme == "http" { components.scheme = "https" }
+        var items = components.percentEncodedQuery?.components(separatedBy: "&").filter {
+            $0.components(separatedBy: "=").first?.removingPercentEncoding != "param"
+        } ?? []
+        items.append("param=\(width)y\(height)")
+        components.percentEncodedQuery = items.joined(separator: "&")
+        return components.url
+    }
 }
 
 extension URL {

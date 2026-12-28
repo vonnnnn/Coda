@@ -22,6 +22,10 @@ final class NowPlayingManager {
     /// Monotonic token so rapid track switches never stack up several
     /// immersive-canvas compositions at once (memory spike / jetsam).
     private var artworkGeneration = 0
+    /// Borrowed NetEase vertical-cover URL per track id; a stored nil is a
+    /// remembered miss, so a track with no NetEase match is searched once
+    /// per session, not on every metadata refresh.
+    private var borrowedCoverCache: [Int: URL?] = [:]
 
     private init() {}
 
@@ -201,11 +205,28 @@ final class NowPlayingManager {
         applyTitleAndSubtitle()
 
         artworkTask?.cancel()
-        // 1500px: the lock screen's fullscreen artwork presentation needs
-        // high-resolution art to engage and stay sharp across the display
-        // width; 1500 is also a served QQ tier (see `qqImageTiers`).
-        guard let url = track.album.picUrl?.resizedImageURL(1500) else { return }
         artworkTask = Task { [weak self] in
+            #if os(iOS)
+            // Like the NetEase app: prefer a tall cover cropped by
+            // NetEase's image CDN (its own track's cover, or the same
+            // recording borrowed from NetEase for other platforms).
+            // Only when no tall cover is available do we compose the
+            // immersive canvas on-device from the square cover.
+            if let borrowed = await self?.borrowedVerticalCover(for: track),
+               let image = await ImageCache.shared.image(for: borrowed),
+               image.size.height > image.size.width * 1.5 {
+                guard let self, !Task.isCancelled, self.metadataTrack?.id == track.id else { return }
+                let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                self.info[MPMediaItemPropertyArtwork] = artwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                return
+            }
+            guard !Task.isCancelled else { return }
+            #endif
+            // 1500px: the lock screen's fullscreen artwork presentation needs
+            // high-resolution art to engage and stay sharp across the display
+            // width; 1500 is also a served QQ tier (see `qqImageTiers`).
+            guard let url = track.album.picUrl?.resizedImageURL(1500) else { return }
             let apply: ImageCache.CachedImageHandler = { [weak self] image in
                 guard let self, !Task.isCancelled else { return }
                 #if os(iOS)
@@ -241,6 +262,49 @@ final class NowPlayingManager {
             }
         }
     }
+
+    #if os(iOS)
+    /// Tall lock-screen cover served by NetEase's CDN: the track's own
+    /// cover for NetEase tracks, otherwise the same recording found by
+    /// searching the NetEase plugin with title + artist and matched by
+    /// metadata (the lyrics matcher's ranking, so a different recording
+    /// of the same title does not lend its cover). Nil when NetEase has
+    /// no match or its plugin cannot search — the caller then composes
+    /// the canvas locally.
+    private func borrowedVerticalCover(for track: Track) async -> URL? {
+        if track.provider == .netease {
+            return track.album.picUrl?.neteaseVerticalCoverURL()
+        }
+        if let cached = borrowedCoverCache[track.id] { return cached }
+        var borrowed: URL?
+        if PluginManager.shared.canSearchSongs(provider: .netease) {
+            let cleaned = RecordingTitle.searchKeyword(for: track)
+            let keyword = cleaned.isEmpty
+                ? ([track.name] + track.artists.prefix(1).map(\.name)).joined(separator: " ")
+                : cleaned
+            if let songs = try? await PluginManager.shared.searchSongs(
+                provider: .netease, keyword: keyword, limit: 15) {
+                let matches = await AlternativeLyricsAPI.rankedHits(songs, track: track) { song in
+                    let artists = song.artists
+                        .components(separatedBy: " / ")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    return (
+                        song.name,
+                        artists.isEmpty ? [song.artists] : artists,
+                        song.album.isEmpty ? nil : song.album,
+                        song.duration > 0 ? song.duration : nil
+                    )
+                }
+                borrowed = matches.lazy
+                    .compactMap { $0.coverURL?.absoluteString.neteaseVerticalCoverURL() }
+                    .first
+            }
+        }
+        borrowedCoverCache[track.id] = borrowed
+        return borrowed
+    }
+    #endif
 
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
