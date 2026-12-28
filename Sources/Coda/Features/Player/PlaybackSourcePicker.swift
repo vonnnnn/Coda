@@ -28,6 +28,8 @@ struct PlaybackSourcePicker: View {
     /// The song's copy in the playback cache.
     @State private var cached: LocalCopy?
     @State private var localLoaded = false
+    /// 插件供流源（foreignSongs 插件）的 id，只装可用且不是这首歌自己平台的那些；panel 里常驻。
+    @State private var foreignSourceIDs: [AudioSourceID] = []
 
     private enum OfficialState: Equatable {
         case loading, loaded, failed(String)
@@ -284,6 +286,8 @@ struct PlaybackSourcePicker: View {
         var ids = aggregate.browsingProviders
             .filter { $0 != track.provider }
             .compactMap(AudioSourceID.init(platform:))
+        // 插件供流平台常驻：启用且可用就一直列出来，切歌不消失。
+        for id in foreignSourceIDs where !ids.contains(id) { ids.append(id) }
         if isCurrentTrack, let serving = player.currentExternalSourceID, !serving.isImported,
            serving.platform != track.provider, !ids.contains(serving) {
             ids.append(serving)
@@ -323,7 +327,7 @@ struct PlaybackSourcePicker: View {
                 }
             }
         } header: {
-            if let platform = id.platform {
+            if let platform = id.platform, aggregate.userID(of: platform) != nil || platform == track.provider {
                 PlaybackSourceAccountHeader(provider: platform)
             } else {
                 Text(id.displayName)
@@ -604,7 +608,22 @@ struct PlaybackSourcePicker: View {
     /// The platforms are asked on every open; they count against no quota.
     private func reloadOfficial() {
         Task { await loadOfficial() }
-        Task { await loadPlatforms() }
+        Task {
+            await loadForeignSourceIDs()
+            guard !Task.isCancelled else { return }
+            await loadPlatforms()
+        }
+    }
+
+    /// 已启用的插件供流源，排除这首歌自己的平台。
+    private func loadForeignSourceIDs() async {
+        let sources = await MainActor.run { PluginManager.shared.foreignAudioSources }
+        var ids: [AudioSourceID] = []
+        for source in sources where source.id != AudioSourceID(platform: track.provider) {
+            if await source.isAvailable() { ids.append(source.id) }
+        }
+        guard !Task.isCancelled else { return }
+        foreignSourceIDs = ids
     }
 
     private func apply(_ best: Best) {
