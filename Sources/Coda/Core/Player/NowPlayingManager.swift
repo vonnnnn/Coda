@@ -482,11 +482,11 @@ final class NowPlayingManager {
         return body
     }
 
-    /// Animated-artwork identity. The v4 prefix is the synthesis version
-    /// (average-color gradient); Apple requires the ID to change whenever
+    /// Animated-artwork identity. The v5 prefix is the synthesis version
+    /// (average-color gradient, 60fps video); Apple requires the ID to change whenever
     /// the preview/video assets change, or the system keeps the old ones.
     private static func artworkID(for coverSource: URL) -> String {
-        "v4:" + coverSource.imageSourceURL.absoluteString
+        "v5:" + coverSource.imageSourceURL.absoluteString
     }
 
     private static func animatedArtworkFileURL(for artworkID: String, ext: String) -> URL {
