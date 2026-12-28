@@ -11,6 +11,10 @@ final class NowPlayingManager {
     private var artworkTask: Task<Void, Never>?
     private var playbackStateCancellables: Set<AnyCancellable> = []
     private var info: [String: Any] = [:]
+    /// Track the current `info` describes, so lyric-line updates can rebuild
+    /// the title/subtitle pair without a full metadata refresh.
+    private var metadataTrack: Track?
+    private var currentLyricLine: String?
 
     private init() {}
 
@@ -122,6 +126,41 @@ final class NowPlayingManager {
                 }
             }
             .store(in: &playbackStateCancellables)
+
+        // Lock-screen lyric title (like NetEase/QQ): the Now Playing title
+        // shows the current lyric line and refreshes line by line, with
+        // "artist / song" demoted to the subtitle. `activeIndex` only
+        // publishes on a line change, so this never churns per frame.
+        player.lyricsCursor.$activeIndex
+            .removeDuplicates()
+            .sink { [weak self, weak player] index in
+                guard let self, let player else { return }
+                let line = index.flatMap { idx -> String? in
+                    let lines = player.lyrics?.synchronizedLines ?? []
+                    guard lines.indices.contains(idx) else { return nil }
+                    let text = lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return text.isEmpty ? nil : text
+                }
+                guard line != self.currentLyricLine else { return }
+                self.currentLyricLine = line
+                self.applyTitleAndSubtitle()
+            }
+            .store(in: &playbackStateCancellables)
+    }
+
+    /// Title = current lyric line, subtitle = "artist / song"; falls back to
+    /// the plain song title/artist before the first line, between tracks, or
+    /// when the track has no timed lyrics.
+    private func applyTitleAndSubtitle() {
+        guard let track = metadataTrack, !info.isEmpty else { return }
+        if let line = currentLyricLine {
+            info[MPMediaItemPropertyTitle] = line
+            info[MPMediaItemPropertyArtist] = "\(track.artistNames) / \(track.name)"
+        } else {
+            info[MPMediaItemPropertyTitle] = track.name
+            info[MPMediaItemPropertyArtist] = track.artistNames
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     /// Reflects the current track's hearted state on the like command.
@@ -135,6 +174,8 @@ final class NowPlayingManager {
     }
 
     func updateMetadata(for track: Track, duration: TimeInterval) {
+        if metadataTrack?.id != track.id { currentLyricLine = nil }
+        metadataTrack = track
         info = [
             MPMediaItemPropertyTitle: track.name,
             MPMediaItemPropertyArtist: track.artistNames,
@@ -149,11 +190,14 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
         refreshLikeState()
+        // A same-track metadata refresh (quality switch) keeps the lyric line.
+        applyTitleAndSubtitle()
 
         artworkTask?.cancel()
-        // 1024px: the lock screen's tap-to-fullscreen artwork presentation
-        // needs high-resolution art to engage.
-        guard let url = track.album.picUrl?.resizedImageURL(1024) else { return }
+        // 1500px: the lock screen's fullscreen artwork presentation needs
+        // high-resolution art to engage and stay sharp across the display
+        // width; 1500 is also a served QQ tier (see `qqImageTiers`).
+        guard let url = track.album.picUrl?.resizedImageURL(1500) else { return }
         artworkTask = Task { [weak self] in
             let apply: ImageCache.CachedImageHandler = { [weak self] image in
                 guard let self, !Task.isCancelled else { return }
@@ -178,6 +222,8 @@ final class NowPlayingManager {
         artworkTask?.cancel()
         artworkTask = nil
         info = [:]
+        metadataTrack = nil
+        currentLyricLine = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPRemoteCommandCenter.shared().likeCommand.isActive = false
