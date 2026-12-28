@@ -131,6 +131,12 @@ final class ExploreCategoryModel: ObservableObject {
             .joined(separator: "|") + ":\(MusicProviderContext.shared.ticket)"
     }
 
+    /// Bounds how many categories fetch at once. Every shelf mounts when
+    /// 探索 opens (~31 categories × up to 8 platforms × 50 playlists);
+    /// unbounded, the concurrent plugin calls and cover loads spike memory
+    /// and the app is killed ~1-2s after the page opens.
+    private static let fetchGate = ExploreFetchGate(limit: 2)
+
     /// Not cancelled by the shelf that asked for it, which may scroll away.
     func refresh(_ category: ExploreCategory, force: Bool = false) async {
         await Task {
@@ -142,7 +148,11 @@ final class ExploreCategoryModel: ObservableObject {
             // The first cards stay until their platform answers again.
             rounds = [(rounds.first ?? [:]).filter { keys.contains($0.key) }]
             mix()
+            await Self.fetchGate.acquire()
+            RunLog.info(.app, "探索分类加载：\(category.title) · \(keys.count) 个平台")
             await run(keys, round: 0)
+            await Self.fetchGate.release()
+            RunLog.info(.app, "探索分类完成：\(category.title) · \(items.count) 个歌单")
             gate.finish(ticket, success: failed.isEmpty)
         }.value
     }
@@ -152,7 +162,9 @@ final class ExploreCategoryModel: ObservableObject {
         let targets = eligible.isEmpty ? failed : eligible
         guard !targets.isEmpty else { return }
         rounds.append([:])
+        await Self.fetchGate.acquire()
         await run(targets, round: rounds.count - 1)
+        await Self.fetchGate.release()
     }
 
     private func run(_ targets: [Key], round: Int) async {
@@ -203,5 +215,29 @@ final class ExploreCategoryModel: ObservableObject {
     static func request(_ source: ExploreCategory.Source, _ cursor: ExploreCursor) async throws -> ExplorePage {
         guard let explore = source.provider.platform as? any PlatformExplore else { throw MusicProviderError.unsupported }
         return try await MusicProviderContext.scope(source.provider) { try await explore.explorePage(source.feed, cursor: cursor) }
+    }
+}
+
+/// FIFO async semaphore bounding concurrent explore category fetches.
+actor ExploreFetchGate {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { available = max(1, limit) }
+
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            available += 1
+        } else {
+            waiters.removeFirst().resume()
+        }
     }
 }

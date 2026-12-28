@@ -8,11 +8,14 @@ struct ExploreShelves: View {
     @ObservedObject private var catalog = ExploreCatalog.shared
 
     var body: some View {
-        // Plain VStack, not the lazy PageSectionStack: the category list
-        // grows as each platform's dynamic shelves arrive, and a lazy stack
-        // whose row count changes under it can lose track of its rows and
-        // hang the main thread (watchdog kill on tapping 探索).
-        VStack(alignment: .leading, spacing: HomeLayout.sectionSpacing) {
+        // Lazy stack: a plain VStack mounts all ~31 category shelves at
+        // once, and every shelf immediately fetches 50 playlists from each
+        // of up to 8 platforms — hundreds of concurrent plugin calls and
+        // cover loads that get the app killed seconds after opening 探索.
+        // Category fetches are also globally throttled in
+        // ExploreCategoryModel, since a lazy stack nested in the page's
+        // VStack may still mount every row.
+        PageSectionStack(spacing: HomeLayout.sectionSpacing) {
             if aggregate.browsingProviders.contains(where: { $0.supports(.toplists) }) {
                 ExploreToplists(providers: aggregate.browsingProviders)
                     .pageSection(kind: "explore-toplists", estimatedHeight: 620)
