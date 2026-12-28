@@ -138,7 +138,7 @@ final class ExploreCategoryModel: ObservableObject {
             guard let ticket = gate.begin(key: key, lifetime: 900, force: force) else { return }
             keys = category.sources.map { Key(source: $0, userID: AggregateMode.shared.userID(of: $0.provider)) }
             generation = UUID()
-            states = Dictionary(uniqueKeysWithValues: keys.map { ($0, State()) })
+            states = Dictionary(keys.map { ($0, State()) }, uniquingKeysWith: { first, _ in first })
             // The first cards stay until their platform answers again.
             rounds = [(rounds.first ?? [:]).filter { keys.contains($0.key) }]
             mix()
@@ -173,6 +173,7 @@ final class ExploreCategoryModel: ObservableObject {
                     guard generation == request else { continue }
                     switch result {
                     case .success(let page):
+                        guard rounds.indices.contains(round) else { continue }
                         rounds[round][key] = page.playlists
                         states[key]?.next = page.next
                         mix()

@@ -8,7 +8,11 @@ struct ExploreShelves: View {
     @ObservedObject private var catalog = ExploreCatalog.shared
 
     var body: some View {
-        PageSectionStack(spacing: HomeLayout.sectionSpacing) {
+        // Plain VStack, not the lazy PageSectionStack: the category list
+        // grows as each platform's dynamic shelves arrive, and a lazy stack
+        // whose row count changes under it can lose track of its rows and
+        // hang the main thread (watchdog kill on tapping 探索).
+        VStack(alignment: .leading, spacing: HomeLayout.sectionSpacing) {
             if aggregate.browsingProviders.contains(where: { $0.supports(.toplists) }) {
                 ExploreToplists(providers: aggregate.browsingProviders)
                     .pageSection(kind: "explore-toplists", estimatedHeight: 620)
@@ -18,7 +22,10 @@ struct ExploreShelves: View {
                     .pageSection(kind: "explore-category", estimatedHeight: 480)
             }
         }
-        .task(id: ExploreCatalog.providers) { await catalog.load() }
+        .task(id: ExploreCatalog.providers) {
+            RunLog.info(.app, "探索页打开：平台 \(ExploreCatalog.providers.map(\.rawValue).joined(separator: ",")) · 分类 \(catalog.categories.count) 个")
+            await catalog.load()
+        }
     }
 }
 
