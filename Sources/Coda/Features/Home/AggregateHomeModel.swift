@@ -211,6 +211,7 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
 enum AggregateFeatureAction: Hashable {
     case open(Destination)
     case fm(MusicProvider)
+    case heartbeat(MusicProvider)
     case qqScene
     case qishuiScene
 }
@@ -355,6 +356,16 @@ final class AggregateHomeModel: ObservableObject {
                                headline: String(localized: "私人漫游"), caption: String(localized: "连续推荐"),
                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))
         case nil: break
+        }
+        // NetEase heartbeat: signed-in only, seeded from the liked list via
+        // the plugin's intelligenceList (same path as CarPlay/playlist detail).
+        if home.isSignedIn, provider == .netease, provider.supports(.intelligenceList),
+           let liked = AggregateMode.shared.likedPlaylist(of: provider) {
+            mixes.append(.init(id: "heartbeat:\(home.id)", provider: provider,
+                               coverURL: liked.coverURL?.resizedImageURL(512) ?? continuousCover,
+                               headline: String(localized: "心动模式"), caption: String(localized: "连续推荐"),
+                               detail: String(localized: "你的红心歌曲和相似推荐"),
+                               action: .heartbeat(provider)))
         }
         var covers = home.radars.prefix(3).map { radar in
             AggregateFeature(id: "radar:\(radar.id)", provider: provider,

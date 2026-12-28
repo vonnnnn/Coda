@@ -189,6 +189,7 @@ private struct AggregateFeatureCard: View, Equatable {
     private func play() {
         switch feature.action {
         case .fm(let provider): player.startFM(provider: provider)
+        case .heartbeat(let provider): startHeartbeat(provider: provider)
         case .qqScene: player.startFM(provider: .qq, qqScene: .guessYouLike)
         case .qishuiScene: player.playQishuiScene(.defaultRecommendation)
         case .open:
@@ -197,6 +198,27 @@ private struct AggregateFeatureCard: View, Equatable {
             } else if let id = feature.playlistID {
                 player.play(context: .playlist(id: id, name: feature.headline))
             }
+        }
+    }
+    private func startHeartbeat(provider: MusicProvider) {
+        let mode = AggregateMode.shared
+        guard let liked = mode.likedPlaylist(of: provider) else {
+            ToastCenter.shared.show(String(localized: "未找到我喜欢的音乐")); return
+        }
+        guard let seed = mode.likedIDs(of: provider).randomElement() else {
+            ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧")); return
+        }
+        Task {
+            do {
+                let tracks = try await MusicProviderContext.scope(provider) {
+                    try await MusicLibrary.intelligenceList(songID: seed, playlistID: liked.id)
+                }
+                guard !tracks.isEmpty else {
+                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用")); return
+                }
+                player.play(tracks: tracks, source: .playlist(liked.id), context: .heartbeat)
+                ToastCenter.shared.show(String(localized: "已开启心动模式"))
+            } catch { ToastCenter.shared.show(error.localizedDescription) }
         }
     }
 }
