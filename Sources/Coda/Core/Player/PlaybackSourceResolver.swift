@@ -284,9 +284,60 @@ enum PlaybackSourceResolver {
     /// The track's own platform is asked only while it is enabled, unless the
     /// caller already has its answer (`known`).
     private static func resolveRace(_ track: Track, official known: Official?, excluding excluded: Set<AudioSourceID>,
-                                    purpose: AudioSourceResolver.Purpose, goal: QualityRace.Goal) async -> Resolution {
+                                    purpose: AudioSourceResolver.Purpose, goal: QualityRace.Goal,
+                                    deferWholeFile: Bool = true,
+                                    window: TimeInterval = QualityRace.window) async -> Resolution {
         let wanted = goal.wanted
         let query = AudioSourceQuery(track: track)
+        // Whole-file sources (Qishui) download and decrypt the entire
+        // track before answering. Asked alongside everyone else, that
+        // work ran at full tilt through the whole resolve storm: playing
+        // Qishui's 《老街》 restarted the app ~1.5s in whenever no quick
+        // source won first and cancelled the official entry (the one
+        // background auto-play that worked was won by Apple Music at
+        // 0.9s, cancelling official). So whole-file entries wait: the
+        // quick sources race first, and only if none of them serves the
+        // expected tier are the whole-file ones asked.
+        if deferWholeFile, known == nil {
+            let candidates = await AudioSourceResolver.platformCandidates(query, excluding: excluded, purpose: purpose)
+            let wholeFile = AudioSourceResolver.wholeFileSources
+            let slowIDs = Set(candidates.map(\.id).filter { wholeFile.contains($0) })
+            let quickIDs = Set(candidates.map(\.id)).subtracting(slowIDs)
+            let ownID = AudioSourceID(platform: track.provider)
+            let ownWholeFile = track.provider.descriptor.audioSourceFetchesWholeFile
+                && ownID.map(excluded.contains) != true
+            let customAvailable = !excluded.contains(.custom) && await CustomAudioSource().isAvailable()
+            if (!slowIDs.isEmpty || ownWholeFile), !quickIDs.isEmpty || customAvailable {
+                PlaybackDiagnostics.note("  deferring whole-file sources \(slowIDs.map(\.rawValue).sorted())"
+                    + "\(ownWholeFile ? " + official" : "") until quick sources answer")
+                var phase1Excluded = excluded.union(slowIDs)
+                if ownWholeFile, let ownID { phase1Excluded.insert(ownID) }
+                let phase1 = await resolveRace(track, official: nil, excluding: phase1Excluded,
+                                               purpose: purpose, goal: goal,
+                                               deferWholeFile: false, window: 3.5)
+                func served(_ resolution: Resolution) -> AudioQuality? {
+                    resolution.external?.quality ?? resolution.data?.resolvedAudioQuality
+                        ?? resolution.data?.level.flatMap(AudioQuality.init(rawValue:))
+                }
+                if phase1.url != nil, goal.meets(served(phase1)) { return phase1 }
+                PlaybackDiagnostics.note("  quick sources fell short; asking whole-file sources")
+                var phase2Excluded = excluded.union(quickIDs)
+                phase2Excluded.insert(.custom)
+                let phase2 = await resolveRace(track, official: ownWholeFile ? nil : phase1.official,
+                                               excluding: phase2Excluded,
+                                               purpose: purpose, goal: goal,
+                                               deferWholeFile: false)
+                func rank(_ resolution: Resolution) -> Int {
+                    resolution.url == nil ? -2 : (served(resolution).map(DownloadSourceSearch.rank) ?? -1)
+                }
+                var winner = rank(phase2) > rank(phase1) ? phase2 : phase1
+                let loser = rank(phase2) > rank(phase1) ? phase1 : phase2
+                winner.attemptedSources.formUnion(loser.attemptedSources)
+                winner.failure.sources += loser.failure.sources
+                if winner.official == nil { winner.official = loser.official }
+                return winner
+            }
+        }
         let box = TrackBox(track)
         let others = await AudioSourceResolver.platformCandidates(query, excluding: excluded, purpose: purpose)
         let enabled = await AudioSourceResolver.enabledPlatforms()
@@ -314,7 +365,7 @@ enum PlaybackSourceResolver {
                 }
             }
         }
-        let deadline = QualityRace.Deadline(after: goal.spatial ? QualityRace.spatialWindow : QualityRace.window)
+        let deadline = QualityRace.Deadline(after: goal.spatial ? min(window, QualityRace.spatialWindow) : window)
         // The custom sources race their scripts and platforms a tier at a
         // time (`CustomAudioSource`) and answer as one entry here.
         let custom = CustomAudioSource()
@@ -351,7 +402,8 @@ enum PlaybackSourceResolver {
         }
         let (winner, answers) = await QualityRace.run(
             timed, goal: goal, deadline: deadline,
-            catchUp: platformCount > 0 ? (platformCount, catchUp) : nil, isSlow: { $0.isSlow })
+            catchUp: platformCount > 0 ? (platformCount, catchUp) : nil,
+            deadlineEndsRace: window < QualityRace.window, isSlow: { $0.isSlow })
         PlaybackDiagnostics.note("  race winner=\(winner.map { names[$0] } ?? "none") unanswered=\(answers.indices.filter { answers[$0] == nil }.map { names[$0] })")
 
         // The race may end before the platform answers; then it was not asked.

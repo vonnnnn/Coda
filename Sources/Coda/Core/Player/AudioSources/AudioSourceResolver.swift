@@ -44,7 +44,7 @@ enum AudioSourceResolver {
     /// Every served platform's own stream source; read anew as plugins come and go.
     private static var platformSources: [any AudioSource] { MusicProvider.allCases.compactMap { $0.descriptor.audioSource } }
     /// The platforms that fetch a whole file per request.
-    private static var wholeFileSources: Set<AudioSourceID> {
+    static var wholeFileSources: Set<AudioSourceID> {
         Set(MusicProvider.allCases.compactMap { $0.descriptor.audioSourceFetchesWholeFile ? $0.descriptor.audioSource?.id : nil })
     }
 
@@ -438,6 +438,7 @@ enum QualityRace {
         hedge: TimeInterval? = nil,
         catchUp: (lead: Int, seconds: TimeInterval)? = nil,
         slowGrace: TimeInterval = QualityRace.slowGrace,
+        deadlineEndsRace: Bool = false,
         isSlow: (@Sendable (T) -> Bool)? = nil
     ) async -> (winner: Int?, answers: [Answer<T>?]) {
         guard !entries.isEmpty else { return (nil, []) }
@@ -533,6 +534,7 @@ enum QualityRace {
                         }
                     }
                 }
+                if windowEnded, deadlineEndsRace { return (best?.index, answers) }
                 if let best, windowEnded || remaining == 0 { return (best.index, answers) }
                 if remaining == 0 { break }
             }
