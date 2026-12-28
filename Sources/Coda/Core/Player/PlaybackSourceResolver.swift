@@ -306,7 +306,10 @@ enum PlaybackSourceResolver {
             let ownID = AudioSourceID(platform: track.provider)
             let ownWholeFile = track.provider.descriptor.audioSourceFetchesWholeFile
                 && ownID.map(excluded.contains) != true
-            let customAvailable = !excluded.contains(.custom) && await CustomAudioSource().isAvailable()
+            var customAvailable = false
+            if !excluded.contains(.custom) {
+                customAvailable = await CustomAudioSource().isAvailable()
+            }
             if (!slowIDs.isEmpty || ownWholeFile), !quickIDs.isEmpty || customAvailable {
                 PlaybackDiagnostics.note("  deferring whole-file sources \(slowIDs.map(\.rawValue).sorted())"
                     + "\(ownWholeFile ? " + official" : "") until quick sources answer")
