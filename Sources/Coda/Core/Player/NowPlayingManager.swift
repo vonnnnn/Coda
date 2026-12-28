@@ -19,6 +19,9 @@ final class NowPlayingManager {
     /// the title/subtitle pair without a full metadata refresh.
     private var metadataTrack: Track?
     private var currentLyricLine: String?
+    /// Monotonic token so rapid track switches never stack up several
+    /// immersive-canvas compositions at once (memory spike / jetsam).
+    private var artworkGeneration = 0
 
     private init() {}
 
@@ -210,8 +213,16 @@ final class NowPlayingManager {
                 // (full-screen blur is not free), then publish it only if
                 // this track is still the one being described.
                 let trackID = track.id
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    let composed = Self.immersiveArtwork(from: image)
+                self.artworkGeneration += 1
+                let generation = self.artworkGeneration
+                Task.detached(priority: .utility) { [weak self] in
+                    // A newer track superseded this one before composition
+                    // even started: skip the expensive work entirely.
+                    let stillCurrent = await MainActor.run { [weak self] in
+                        self?.artworkGeneration == generation
+                    }
+                    guard stillCurrent else { return }
+                    let composed = autoreleasepool { Self.immersiveArtwork(from: image) }
                     await MainActor.run { [weak self] in
                         guard let self, self.metadataTrack?.id == trackID else { return }
                         let artwork = MPMediaItemArtwork(boundsSize: composed.size) { _ in composed }
@@ -239,7 +250,7 @@ final class NowPlayingManager {
     }
 
     #if os(iOS)
-    /// Tall lock-screen canvas (1290×2796, iPhone Pro Max ratio) so iOS
+    /// Tall lock-screen canvas (860×1864, iPhone Pro Max ratio) so iOS
     /// presents the artwork immersively, edge to edge, instead of as a
     /// square card. The sharp cover spans the full width; above and below
     /// it a blurred, slightly darkened enlargement of the same cover fills
@@ -248,7 +259,11 @@ final class NowPlayingManager {
     /// than ending in a hard line. A gentle dark gradient at the very
     /// bottom keeps the system controls legible over bright covers.
     private nonisolated static func immersiveArtwork(from image: UIImage) -> UIImage {
-        let canvas = CGSize(width: 1290, height: 2796)
+        // 2/3 of the Pro Max pixel size: same ratio (what triggers the
+        // immersive presentation), ~55% less bitmap memory. The full
+        // 1290×2796 canvas plus a full-size blur spiked memory enough
+        // to get the app jetsammed on track start (0.1.15).
+        let canvas = CGSize(width: 860, height: 1864)
         guard image.size.width > 0, image.size.height > 0,
               let background = blurredExtension(of: image, filling: canvas) else {
             return image
@@ -264,7 +279,7 @@ final class NowPlayingManager {
             let coverHeight = canvas.width * image.size.height / image.size.width
             let coverRect = CGRect(
                 x: 0,
-                y: (canvas.height - coverHeight) / 2 - 140,
+                y: (canvas.height - coverHeight) / 2 - 93,
                 width: canvas.width,
                 height: coverHeight
             )
@@ -302,24 +317,34 @@ final class NowPlayingManager {
     /// The cover enlarged to fill `canvas`, heavily blurred and slightly
     /// darkened/saturated — the extension the sharp cover melts into.
     private nonisolated static func blurredExtension(of image: UIImage, filling canvas: CGSize) -> UIImage? {
-        guard let cgImage = image.cgImage else { return nil }
-        let source = CIImage(cgImage: cgImage)
-        // Overscale a little so the blur never pulls in transparent edges.
-        let scale = max(canvas.width / source.extent.width,
-                        canvas.height / source.extent.height) * 1.15
-        let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let centred = scaled.transformed(by: CGAffineTransform(
-            translationX: (canvas.width - scaled.extent.width) / 2 - scaled.extent.origin.x,
-            y: (canvas.height - scaled.extent.height) / 2 - scaled.extent.origin.y
-        ))
-        let blurred = centred
+        // Blur a thumbnail, not the full cover: at radius ~28 on a
+        // 288×624 image the result is indistinguishable once stretched
+        // over the canvas, but the intermediate bitmaps are ~30× smaller
+        // than blurring the 1500px cover scaled past canvas height.
+        let thumb = CGSize(width: 288, height: 624)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let filled = UIGraphicsImageRenderer(size: thumb, format: format).image { _ in
+            // Aspect-fill, overscaled a little so the blur never pulls
+            // transparent edges in.
+            let scale = max(thumb.width / image.size.width,
+                            thumb.height / image.size.height) * 1.15
+            let size = CGSize(width: image.size.width * scale,
+                              height: image.size.height * scale)
+            image.draw(in: CGRect(x: (thumb.width - size.width) / 2,
+                                  y: (thumb.height - size.height) / 2,
+                                  width: size.width, height: size.height))
+        }
+        guard let cgImage = filled.cgImage else { return nil }
+        let blurred = CIImage(cgImage: cgImage)
             .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 70.0])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 28.0])
             .applyingFilter("CIColorControls", parameters: [
                 kCIInputSaturationKey: 1.25,
                 kCIInputBrightnessKey: -0.08,
             ])
-            .cropped(to: CGRect(origin: .zero, size: canvas))
+            .cropped(to: CGRect(origin: .zero, size: thumb))
         let context = CIContext(options: [.cacheIntermediates: false])
         guard let output = context.createCGImage(blurred, from: blurred.extent) else { return nil }
         return UIImage(cgImage: output)
@@ -327,9 +352,11 @@ final class NowPlayingManager {
 
     /// Alpha mask that is transparent at the top and bottom edges and
     /// opaque through the middle, so the sharp cover feathers into the
-    /// blurred extension over ~220px at each end instead of a hard edge.
+    /// blurred extension over ~147px at each end instead of a hard edge.
     private nonisolated static func featherMask(size: CGSize) -> CGImage? {
-        let width = max(1, Int(size.width.rounded()))
+        // The gradient only varies vertically; a 1px-wide mask stretched
+        // by clip(to:mask:) is identical and ~860× smaller.
+        let width = 1
         let height = max(1, Int(size.height.rounded()))
         guard let context = CGContext(
             data: nil, width: width, height: height,
@@ -337,7 +364,7 @@ final class NowPlayingManager {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        let feather = min(220 / size.height, 0.45)
+        let feather = min(147 / size.height, 0.45)
         guard let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
