@@ -518,11 +518,6 @@ struct MainWindow: View {
             #if os(macOS)
             .clipped()
             #endif
-            .overlay {
-                if windowSettings.showMainWindowAmbientBackground {
-                    MainWindowAmbientLayer(artworkStore: artworkStore)
-                }
-            }
 
             Group {
                 if showsCoverFlow, let page = wideCoverFlowPage {
