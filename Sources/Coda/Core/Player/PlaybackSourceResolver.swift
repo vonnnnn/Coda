@@ -389,9 +389,11 @@ enum PlaybackSourceResolver {
             return Resolution(failure: noSourceFailure)
         }
         let raceStart = Date()
-        let ids: [AudioSourceID?] = (asksOwn ? [nil] : []) + others.map(\.id) + (usesCustom ? [.custom] : [])
+        // Custom second, not last: the race below starts only a few entries
+        // at once, and the custom sources are usually the quick answer.
+        let ids: [AudioSourceID?] = (asksOwn ? [nil] : []) + (usesCustom ? [.custom] : []) + others.map(\.id)
         let names = ids.map { $0?.rawValue ?? "official" }
-        let entries = officialEntries + otherEntries + customEntries
+        let entries = officialEntries + customEntries + otherEntries
         let timed: [@Sendable () async -> QualityRace.Answer<Candidate>] = zip(names, entries).map { name, entry in
             {
                 let answer = await entry()
@@ -403,8 +405,11 @@ enum PlaybackSourceResolver {
                 return answer
             }
         }
+        // A few at a time, hedged: every platform at once (Apple Music's
+        // relay alone fires ~80 requests) plus the custom scripts restarted
+        // the app ~1.4s into playback, official already deferred.
         let (winner, answers) = await QualityRace.run(
-            timed, goal: goal, deadline: deadline,
+            timed, goal: goal, deadline: deadline, initial: 5, hedge: 0.6,
             catchUp: platformCount > 0 ? (platformCount, catchUp) : nil,
             deadlineEndsRace: window < QualityRace.window, isSlow: { $0.isSlow })
         PlaybackDiagnostics.note("  race winner=\(winner.map { names[$0] } ?? "none") unanswered=\(answers.indices.filter { answers[$0] == nil }.map { names[$0] })")

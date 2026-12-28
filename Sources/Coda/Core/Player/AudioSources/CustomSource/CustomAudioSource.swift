@@ -169,7 +169,11 @@ struct CustomAudioSource: AudioSource {
         await Self.prepare(states, goal: goal, store: store)
         try Task.checkCancellation()
         let priority = CustomSourcePriority.current
-        let staging = priority == .user ? (initial: Int.max, hedge: TimeInterval?.none) : priority.staging
+        // Even for the user, starting all ~15 script/platform entries at once
+        // (on top of the platform race and Apple Music's relay storm) restarted
+        // the app ~1.4s into playback. A few at a time, hedged, answers just
+        // as fast in practice: the winner is almost always among the first.
+        let staging = priority == .user ? (initial: 4, hedge: TimeInterval?.some(0.5)) : priority.staging
         let deadline = QualityRace.Deadline(after: goal.spatial ? min(window, QualityRace.spatialWindow) : window,
                                             within: outer)
         let rounds = Set(states.filter { !$0.done }.flatMap { $0.tokens.map(Self.round(of:)) }).sorted(by: >)
@@ -217,21 +221,18 @@ struct CustomAudioSource: AudioSource {
         return score
     }
 
-    /// Loads every script once (in parallel) and works out the tiers each
+    /// Loads every script once (serially) and works out the tiers each
     /// entry asks; a script that fails to load, or a platform it does not
     /// serve, answers no round.
     private static func prepare(_ states: [EntryState], goal: QualityRace.Goal, store: CustomSourceStore) async {
         let scripts = Array(Set(states.map(\.entry.scriptID)))
-        let loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = await withTaskGroup(
-            of: (String, Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>).self) { group in
-            for id in scripts {
-                group.addTask {
-                    do { return (id, .success(try await store.runtime(for: id))) } catch { return (id, .failure(error)) }
-                }
-            }
-            var loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = [:]
-            for await (id, result) in group { loaded[id] = result }
-            return loaded
+        // Serial, not parallel: evaluating every script's JS at once, while
+        // the platform race is also firing, restarted the app before the
+        // race even logged its entries. Scripts load once and stay loaded.
+        var loaded: [String: Result<(LXScriptRuntime, LXScriptRuntime.Capabilities), Error>] = [:]
+        for id in scripts {
+            do { loaded[id] = .success(try await store.runtime(for: id)) }
+            catch { loaded[id] = .failure(error) }
         }
         for state in states {
             switch loaded[state.entry.scriptID] {
