@@ -97,6 +97,9 @@ final class ExploreCategoryModel: ObservableObject {
     private struct State {
         var next: ExploreCursor? = .init()
         var error: String?
+        /// Pages in a row that added no playlist this platform had not
+        /// already shown. Two in a row mean paging is going nowhere.
+        var noProgressPages = 0
     }
 
     private var keys: [Key] = []
@@ -163,6 +166,7 @@ final class ExploreCategoryModel: ObservableObject {
         guard !targets.isEmpty else { return }
         rounds.append([:])
         await Self.fetchGate.acquire()
+        RunLog.info(.app, "探索分类翻页：第 \(rounds.count) 轮 · 现有 \(items.count) 个歌单")
         await run(targets, round: rounds.count - 1)
         await Self.fetchGate.release()
     }
@@ -172,22 +176,41 @@ final class ExploreCategoryModel: ObservableObject {
         isLoading = true
         for key in targets { states[key]?.error = nil }
         await Task {
-            await withTaskGroup(of: (Key, Result<ExplorePage, Error>).self) { group in
+            await withTaskGroup(of: (Key, ExploreCursor, Result<ExplorePage, Error>).self) { group in
                 for key in targets {
                     let cursor = states[key]?.next ?? .init()
                     let fetch = fetch
                     group.addTask { @MainActor in
-                        do { return (key, .success(try await fetch(key.source, cursor))) }
-                        catch { return (key, .failure(error)) }
+                        do { return (key, cursor, .success(try await fetch(key.source, cursor))) }
+                        catch { return (key, cursor, .failure(error)) }
                     }
                 }
-                for await (key, result) in group {
+                for await (key, cursor, result) in group {
                     guard generation == request else { continue }
                     switch result {
                     case .success(let page):
                         guard rounds.indices.contains(round) else { continue }
+                        // A page that adds nothing new must end paging, even
+                        // when the plugin still claims hasMore: the shelf's
+                        // near-end sentinel is visible while it is empty or
+                        // short, so it asks for the next page at once, and
+                        // each answer asks again — an unbounded loadMore
+                        // loop on the main actor that gets the app killed
+                        // ~1-2s after 探索 opens (推荐歌单: 0 playlists,
+                        // then a restart with no further category loading).
+                        let known = Set(rounds.flatMap { $0[key] ?? [] }.map(\.id))
+                        let addsNew = page.playlists.contains { !known.contains($0.id) }
                         rounds[round][key] = page.playlists
-                        states[key]?.next = page.next
+                        if addsNew {
+                            states[key]?.noProgressPages = 0
+                            states[key]?.next = page.next == cursor ? nil : page.next
+                        } else {
+                            states[key]?.noProgressPages += 1
+                            let exhausted = page.playlists.isEmpty
+                                || (states[key]?.noProgressPages ?? 0) >= 2
+                                || page.next == cursor
+                            states[key]?.next = exhausted ? nil : page.next
+                        }
                         mix()
                     case .failure(let error):
                         states[key]?.error = error.localizedDescription
