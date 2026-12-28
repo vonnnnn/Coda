@@ -15,6 +15,9 @@ final class NowPlayingManager {
     /// the title/subtitle pair without a full metadata refresh.
     private var metadataTrack: Track?
     private var currentLyricLine: String?
+    /// Track whose immersive vertical artwork is already published, so a
+    /// late square-cover load cannot overwrite it back to card style.
+    private var verticalArtworkTrackID: Int?
 
     private init() {}
 
@@ -194,22 +197,102 @@ final class NowPlayingManager {
         applyTitleAndSubtitle()
 
         artworkTask?.cancel()
+        verticalArtworkTrackID = nil
         artworkTask = Task { [weak self] in
-            // Square 1500px cover, published as-is (coda8 behaviour).
-            // The immersive tall canvas / borrowed vertical cover was
-            // reverted: it looked worse and raced track-start work.
-            guard let url = track.album.picUrl?.resizedImageURL(1500) else { return }
-            let apply: ImageCache.CachedImageHandler = { [weak self] image in
+            // Square 1500px cover first, so the lock screen is never blank
+            // and stays correct if the cover service is unreachable.
+            let applySquare: ImageCache.CachedImageHandler = { [weak self] image in
+                guard let self, !Task.isCancelled, self.metadataTrack?.id == track.id,
+                      self.verticalArtworkTrackID != track.id else { return }
+                self.publishArtwork(image)
+            }
+            #if os(iOS)
+            // Immersive vertical cover synthesized server-side (cover-color
+            // gradient extension, NetEase style): the phone only downloads
+            // the finished portrait JPEG, no local synthesis. Fetched
+            // alongside the square cover; replaces it when it lands.
+            let verticalURL = track.album.picUrl?.resizedImageURL(1200)
+                .flatMap(Self.coverServiceURL)
+            async let vertical = Self.fetchVerticalArtwork(verticalURL)
+            #endif
+            var squareImage: PlatformImage?
+            if let url = track.album.picUrl?.resizedImageURL(1500),
+               let image = await ImageCache.shared.image(for: url, onCachedImage: applySquare) {
+                squareImage = image
+                applySquare(image)
+            }
+            #if os(macOS)
+            _ = squareImage
+            #endif
+            #if os(iOS)
+            var verticalImage = await vertical
+            if verticalImage == nil, let verticalURL, let squareImage,
+               !Task.isCancelled, self?.metadataTrack?.id == track.id {
+                // Cache miss on the service: upload the square cover we
+                // already have, it synthesizes + caches the portrait and
+                // returns it. Later plays hit the GET cache directly.
+                verticalImage = await Self.uploadSquareCover(squareImage, to: verticalURL)
+            }
+            if let image = verticalImage {
                 guard let self, !Task.isCancelled, self.metadataTrack?.id == track.id else { return }
-                let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                self.info[MPMediaItemPropertyArtwork] = artwork
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                self.verticalArtworkTrackID = track.id
+                self.publishArtwork(image)
+                PlaybackDiagnostics.note(
+                    "锁屏封面：服务器竖版已发布 \(Int(image.size.width))x\(Int(image.size.height))")
+            } else if verticalURL != nil, self?.metadataTrack?.id == track.id {
+                PlaybackDiagnostics.note("锁屏封面：服务器竖版失败，回退方形")
             }
-            if let image = await ImageCache.shared.image(for: url, onCachedImage: apply) {
-                apply(image)
-            }
+            #endif
         }
     }
+
+    private func publishArtwork(_ image: PlatformImage) {
+        info[MPMediaItemPropertyArtwork] =
+            MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    #if os(iOS)
+    /// Cover-service endpoint that turns a square cover URL into the
+    /// immersive portrait lock-screen image. Nil for non-http(s) covers.
+    private static func coverServiceURL(for cover: URL) -> URL? {
+        let source = cover.imageSourceURL
+        guard let scheme = source.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "opengym.vonnnnn.workers.dev"
+        components.path = "/cover"
+        components.queryItems = [URLQueryItem(name: "url", value: source.absoluteString)]
+        return components.url
+    }
+
+    /// Downloads the synthesized portrait cover through the shared image
+    /// cache (disk-cached, so repeat plays are instant). Only a genuinely
+    /// portrait image is accepted; anything else falls back to square.
+    private static func fetchVerticalArtwork(_ url: URL?) async -> PlatformImage? {
+        guard let url, let image = await ImageCache.shared.image(for: url),
+              image.size.height > image.size.width * 1.5 else { return nil }
+        return image
+    }
+
+    /// Cache-miss fill: POST the square cover bytes to the service, which
+    /// synthesizes the immersive portrait, caches it under the cover URL,
+    /// and returns the JPEG. The server cannot fetch covers itself (no
+    /// unauthenticated egress from the VM), so the phone supplies the image
+    /// it already downloaded.
+    private static func uploadSquareCover(_ square: PlatformImage, to url: URL) async -> PlatformImage? {
+        guard let data = square.jpegData(compressionQuality: 0.85) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        guard let (body, response) = try? await URLSession.shared.upload(for: request, from: data),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let image = PlatformImage(data: body),
+              image.size.height > image.size.width * 1.5 else { return nil }
+        return image
+    }
+    #endif
 
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
@@ -224,6 +307,7 @@ final class NowPlayingManager {
         info = [:]
         metadataTrack = nil
         currentLyricLine = nil
+        verticalArtworkTrackID = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPRemoteCommandCenter.shared().likeCommand.isActive = false
