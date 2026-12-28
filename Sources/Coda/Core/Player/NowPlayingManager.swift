@@ -207,26 +207,45 @@ final class NowPlayingManager {
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
             #if os(iOS)
+            // Square cover first, immediately and small: the lock screen
+            // has art right away, and nothing tall is decoded or composed
+            // during the track-start resolve storm. Playing a Qishui
+            // track （老街） restarted the app ~1.7s in on 0.1.15–0.1.17,
+            // exactly when borrowing/composing raced source resolution;
+            // the immersive upgrade now waits that storm out (below)
+            // and only then replaces the square art.
+            if let squareURL = track.album.picUrl?.resizedImageURL(600),
+               let square = await ImageCache.shared.image(for: squareURL) {
+                guard let self, !Task.isCancelled, self.metadataTrack?.id == track.id else { return }
+                let artwork = MPMediaItemArtwork(boundsSize: square.size) { _ in square }
+                self.info[MPMediaItemPropertyArtwork] = artwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                RunLog.info(.app, "锁屏封面：方形已发布 \(Int(square.size.width))x\(Int(square.size.height))")
+            }
+            // Let playback resolution settle before any tall-cover work.
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !Task.isCancelled, self.metadataTrack?.id == track.id else { return }
             // Like the NetEase app: prefer a tall cover cropped by
             // NetEase's image CDN (its own track's cover, or the same
             // recording borrowed from NetEase for other platforms).
             // Only when no tall cover is available do we compose the
             // immersive canvas on-device from the square cover.
-            if let borrowed = await self?.borrowedVerticalCover(for: track),
+            RunLog.info(.app, "锁屏封面：开始借图/合成")
+            if let borrowed = await self.borrowedVerticalCover(for: track),
                let image = await ImageCache.shared.image(for: borrowed),
                image.size.height > image.size.width * 1.5 {
-                guard let self, !Task.isCancelled, self.metadataTrack?.id == track.id else { return }
+                guard !Task.isCancelled, self.metadataTrack?.id == track.id else { return }
                 let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 self.info[MPMediaItemPropertyArtwork] = artwork
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                RunLog.info(.app, "锁屏封面：借图已发布 \(Int(image.size.width))x\(Int(image.size.height))")
                 return
             }
             guard !Task.isCancelled else { return }
             #endif
-            // 1500px: the lock screen's fullscreen artwork presentation needs
-            // high-resolution art to engage and stay sharp across the display
-            // width; 1500 is also a served QQ tier (see `qqImageTiers`).
-            guard let url = track.album.picUrl?.resizedImageURL(1500) else { return }
+            // 900px source for the composed canvas (645 wide): decoding
+            // 1500px just to shrink it was pure memory spike.
+            guard let url = track.album.picUrl?.resizedImageURL(900) else { return }
             let apply: ImageCache.CachedImageHandler = { [weak self] image in
                 guard let self, !Task.isCancelled else { return }
                 #if os(iOS)
@@ -249,6 +268,7 @@ final class NowPlayingManager {
                         let artwork = MPMediaItemArtwork(boundsSize: composed.size) { _ in composed }
                         self.info[MPMediaItemPropertyArtwork] = artwork
                         MPNowPlayingInfoCenter.default().nowPlayingInfo = self.info
+                        RunLog.info(.app, "锁屏封面：合成已发布 \(Int(composed.size.width))x\(Int(composed.size.height))")
                     }
                 }
                 #else
@@ -314,7 +334,7 @@ final class NowPlayingManager {
     }
 
     #if os(iOS)
-    /// Tall lock-screen canvas (860×1864, iPhone Pro Max ratio) so iOS
+    /// Tall lock-screen canvas (645×1398, iPhone Pro Max ratio) so iOS
     /// presents the artwork immersively, edge to edge, instead of as a
     /// square card. The sharp cover spans the full width; above and below
     /// it a blurred, slightly darkened enlargement of the same cover fills
@@ -323,11 +343,12 @@ final class NowPlayingManager {
     /// than ending in a hard line. A gentle dark gradient at the very
     /// bottom keeps the system controls legible over bright covers.
     private nonisolated static func immersiveArtwork(from image: UIImage) -> UIImage {
-        // 2/3 of the Pro Max pixel size: same ratio (what triggers the
-        // immersive presentation), ~55% less bitmap memory. The full
-        // 1290×2796 canvas plus a full-size blur spiked memory enough
-        // to get the app jetsammed on track start (0.1.15).
-        let canvas = CGSize(width: 860, height: 1864)
+        // Half the Pro Max pixel size: same ratio (what triggers the
+        // immersive presentation), ~75% less bitmap memory than
+        // 1290×2796. Even 860×1864 raced track-start resolution and
+        // the app restarted playing Qishui tracks (0.1.15–0.1.17), so
+        // composition is also delayed until playback settles.
+        let canvas = CGSize(width: 645, height: 1398)
         guard image.size.width > 0, image.size.height > 0,
               let background = blurredExtension(of: image, filling: canvas) else {
             return image
@@ -343,7 +364,7 @@ final class NowPlayingManager {
             let coverHeight = canvas.width * image.size.height / image.size.width
             let coverRect = CGRect(
                 x: 0,
-                y: (canvas.height - coverHeight) / 2 - 93,
+                y: (canvas.height - coverHeight) / 2 - 70,
                 width: canvas.width,
                 height: coverHeight
             )
@@ -416,7 +437,7 @@ final class NowPlayingManager {
 
     /// Alpha mask that is transparent at the top and bottom edges and
     /// opaque through the middle, so the sharp cover feathers into the
-    /// blurred extension over ~147px at each end instead of a hard edge.
+    /// blurred extension over ~110px at each end instead of a hard edge.
     private nonisolated static func featherMask(size: CGSize) -> CGImage? {
         // The gradient only varies vertically; a 1px-wide mask stretched
         // by clip(to:mask:) is identical and ~860× smaller.
@@ -428,7 +449,7 @@ final class NowPlayingManager {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        let feather = min(147 / size.height, 0.45)
+        let feather = min(110 / size.height, 0.45)
         guard let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: [
