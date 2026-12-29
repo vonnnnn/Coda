@@ -211,8 +211,8 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 0475223A0C9E72379FCD46E2 /* Build configuration list for PBXNativeTarget "CodaIOS" */;
 			buildPhases = (
-				91EC136582BF779CFE626C2C /* Sources */,
 				C0DA1C000000000000000001 /* Decode AppIcon */,
+				91EC136582BF779CFE626C2C /* Sources */,
 				FBBC62CA24B748C5B6839C08 /* Resources */,
 				00A1DB2AECD549A3374C46B6 /* Frameworks */,
 			);
@@ -315,13 +315,15 @@
 			files = (
 			);
 			inputPaths = (
+				"$SRCROOT/CodaIOS/AppIcon.png.b64",
 			);
 			name = "Decode AppIcon";
 			outputPaths = (
+				"$SRCROOT/CodaIOS/Assets.xcassets/AppIcon.appiconset/VonIcon.png",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "base64 -D -i \"$SRCROOT/CodaIOS/AppIcon.png.b64\" -o \"$SRCROOT/CodaIOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png\"\n";
+			shellScript = "set -e\nbase64 -D -i \"$SRCROOT/CodaIOS/AppIcon.png.b64\" -o \"$SRCROOT/CodaIOS/Assets.xcassets/AppIcon.appiconset/VonIcon.png\"\ntest -s \"$SRCROOT/CodaIOS/Assets.xcassets/AppIcon.appiconset/VonIcon.png\"\necho \"Decode AppIcon: VonIcon.png ready\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
