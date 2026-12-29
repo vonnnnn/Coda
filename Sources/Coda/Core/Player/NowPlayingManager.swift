@@ -144,23 +144,48 @@ final class NowPlayingManager {
             .removeDuplicates()
             .sink { [weak self, weak player] index in
                 guard let self, let player else { return }
-                let line = index.flatMap { idx -> String? in
-                    let lines = player.lyrics?.synchronizedLines ?? []
-                    guard lines.indices.contains(idx) else { return nil }
-                    let text = lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return text.isEmpty ? nil : text
-                }
-                guard line != self.currentLyricLine else { return }
-                self.currentLyricLine = line
-                self.applyTitleAndSubtitle()
+                self.refreshLyricLine(lyrics: player.lyrics, index: index)
             }
             .store(in: &playbackStateCancellables)
+
+        // Lyrics can arrive, reload, or switch source while `activeIndex`
+        // stays the same number; the index publisher above then never
+        // fires and the lock screen / Dynamic Island keep the plain song
+        // title (coda20 "锁屏好像没有歌词"). Recompute from the incoming
+        // lyrics value (@Published delivers before the store, so use the
+        // argument, not `player.lyrics`).
+        player.$lyrics
+            .sink { [weak self, weak player] lyrics in
+                guard let self, let player else { return }
+                self.refreshLyricLine(lyrics: lyrics,
+                                      index: player.lyricsCursor.activeIndex)
+            }
+            .store(in: &playbackStateCancellables)
+    }
+
+    private func refreshLyricLine(lyrics: ParsedLyrics?, index: Int?) {
+        let line = index.flatMap { idx -> String? in
+            let lines = lyrics?.synchronizedLines ?? []
+            guard lines.indices.contains(idx) else { return nil }
+            let text = lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        guard line != currentLyricLine else { return }
+        currentLyricLine = line
+        PlaybackDiagnostics.note(
+            "锁屏歌词：\(line == nil ? "无当前行，回退歌名" : "已更新当前行")")
+        applyTitleAndSubtitle()
     }
 
     /// Title = current lyric line, subtitle = "artist / song"; falls back to
     /// the plain song title/artist before the first line, between tracks, or
     /// when the track has no timed lyrics.
-    private func applyTitleAndSubtitle() {
+    /// Stamps the lyric-line title/subtitle into `info` without publishing.
+    /// Every publish path (artwork, animated artwork, elapsed updates)
+    /// calls this first, so a metadata/artwork refresh can never leave
+    /// the plain song title on the lock screen or Dynamic Island while a
+    /// lyric line is active.
+    private func stampTitleAndSubtitle() {
         guard let track = metadataTrack, !info.isEmpty else { return }
         if let line = currentLyricLine {
             info[MPMediaItemPropertyTitle] = line
@@ -169,6 +194,11 @@ final class NowPlayingManager {
             info[MPMediaItemPropertyTitle] = track.name
             info[MPMediaItemPropertyArtist] = track.artistNames
         }
+    }
+
+    private func applyTitleAndSubtitle() {
+        stampTitleAndSubtitle()
+        guard !info.isEmpty else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -199,7 +229,13 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
         refreshLikeState()
-        // A same-track metadata refresh (quality switch) keeps the lyric line.
+        // A same-track metadata refresh (quality switch) keeps the lyric
+        // line; recompute anyway in case it was cleared by an earlier
+        // metadata update while the cursor index never changed.
+        if let player {
+            refreshLyricLine(lyrics: player.lyrics,
+                             index: player.lyricsCursor.activeIndex)
+        }
         applyTitleAndSubtitle()
 
         artworkTask?.cancel()
@@ -281,6 +317,7 @@ final class NowPlayingManager {
     private func publishArtwork(_ image: PlatformImage) {
         info[MPMediaItemPropertyArtwork] =
             MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        stampTitleAndSubtitle()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -387,6 +424,7 @@ final class NowPlayingManager {
                 MPMediaItemArtwork(boundsSize: preview.size) { _ in preview }
         }
         info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = artwork
+        stampTitleAndSubtitle()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         PlaybackDiagnostics.note("锁屏封面：动态封面已发布")
         return true
@@ -571,6 +609,7 @@ final class NowPlayingManager {
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        stampTitleAndSubtitle()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
     }
