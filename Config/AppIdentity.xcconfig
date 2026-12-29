@@ -1,5 +1,5 @@
 // Shared product identity. Do not put signing credentials in this file.
-CODA_APP_NAME = Coda
+CODA_APP_NAME = 网易云音乐
 CODA_BUNDLE_IDENTIFIER = app.cherry7079.plum2627
 CODA_DEVELOPMENT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER).dev
 CODA_REPOSITORY = Wow-CaiCai/Coda
