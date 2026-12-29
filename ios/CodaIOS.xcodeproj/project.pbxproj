@@ -212,6 +212,7 @@
 			buildConfigurationList = 0475223A0C9E72379FCD46E2 /* Build configuration list for PBXNativeTarget "CodaIOS" */;
 			buildPhases = (
 				91EC136582BF779CFE626C2C /* Sources */,
+				C0DA1C000000000000000001 /* Decode AppIcon */,
 				FBBC62CA24B748C5B6839C08 /* Resources */,
 				00A1DB2AECD549A3374C46B6 /* Frameworks */,
 			);
@@ -305,6 +306,24 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		C0DA1C000000000000000001 /* Decode AppIcon */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Decode AppIcon";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "base64 -D -i \"$SRCROOT/CodaIOS/AppIcon.png.b64\" -o \"$SRCROOT/CodaIOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		6D7BF9460DD36B5E3D1E3DB3 /* Sources */ = {
