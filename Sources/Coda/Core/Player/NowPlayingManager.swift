@@ -251,6 +251,12 @@ final class NowPlayingManager {
             _ = squareImage
             #endif
             #if os(iOS)
+            // Animated artwork is supported but publishing failed even
+            // after retries: keep the square cover. Publishing the static
+            // portrait here is what left the lock screen as a big card
+            // that never went full-screen (coda19); a square card at
+            // least matches the fallback the system expects.
+            if useAnimated { return }
             var verticalImage = await verticalTask?.value ?? nil
             if verticalImage == nil, let verticalURL, let squareImage,
                !Task.isCancelled, self?.metadataTrack?.id == track.id {
@@ -315,29 +321,42 @@ final class NowPlayingManager {
         else { return false }
         let artworkID = Self.artworkID(for: coverSource)
         // Start the MP4 download/synthesis now, in parallel with preview
-        // resolution, so it is local by the time the system asks for it.
-        // A handler that answers late (or nil) leaves the lock screen on
-        // the preview card instead of full-screen.
-        Task { [weak self] in
-            _ = await self?.animatedVideoFile(coverSource: coverSource, squareTask: squareTask)
+        // resolution. Publishing waits for it below: a handler that
+        // answers late (or nil once) leaves the lock screen on the card
+        // instead of full-screen, and the system does not retry for the
+        // same artworkID. The square cover shows meanwhile.
+        let videoTask = Task { [weak self] in
+            await self?.animatedVideoFile(coverSource: coverSource, squareTask: squareTask)
         }
+        // Preview resolution with retries: a single timed-out POST (the
+        // service was busy encoding 60fps videos) used to fail the whole
+        // publish and fall back to the static portrait card (coda19).
         var previewData = Self.cachedPreviewData(for: artworkID)
-        if previewData == nil {
+        for attempt in 0..<4 {
+            if previewData != nil { break }
+            if Task.isCancelled || metadataTrack?.id != track.id { return false }
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2 * attempt)) }
             previewData = await Self.getCoverAsset(previewURL)
-            if let previewData { Self.storePreviewData(previewData, for: artworkID) }
-        }
-        if previewData == nil, let square = await squareTask.value,
-           let squareJPEG = square.jpegData(compressionQuality: 0.8) {
-            previewData = await Self.postCoverAsset(previewURL, squareJPEG: squareJPEG)
+            if previewData == nil, let square = await squareTask.value,
+               let squareJPEG = square.jpegData(compressionQuality: 0.8) {
+                previewData = await Self.postCoverAsset(previewURL, squareJPEG: squareJPEG)
+            }
             if let previewData { Self.storePreviewData(previewData, for: artworkID) }
         }
         guard let previewData, let preview = PlatformImage(data: previewData),
               preview.size.height > preview.size.width,
               metadataTrack?.id == track.id
         else {
-            PlaybackDiagnostics.note("锁屏封面：动态预览失败，回退竖版")
+            PlaybackDiagnostics.note("锁屏封面：动态预览失败，保留方形")
             return false
         }
+        // Wait until the MP4 is a local file before publishing, so the
+        // system handler answers instantly with a valid file. Prefetched
+        // tracks are already local and publish with no wait.
+        let videoFile = await videoTask.value
+        guard metadataTrack?.id == track.id, !Task.isCancelled else { return false }
+        PlaybackDiagnostics.note(
+            "锁屏封面：动态视频\(videoFile == nil ? "未就绪仍发布" : "已就绪，发布")")
         let artwork = MPMediaItemAnimatedArtwork(
             artworkID: artworkID,
             previewImageRequestHandler: { size in
@@ -355,11 +374,18 @@ final class NowPlayingManager {
                     "锁屏封面：动态视频\(file == nil ? "返回空" : "已返回本地文件")")
                 return file
             })
-        // Static artwork matches the animated preview (same 3:4 frame), and
-        // a late square-cover load must not overwrite this back to a card.
+        // Static artwork stays the square cover (Apple: animated artwork
+        // extends the static artwork); the 3:4 preview is only for the
+        // animated variant. A late square-cover load must not overwrite
+        // this publish.
         verticalArtworkTrackID = track.id
-        info[MPMediaItemPropertyArtwork] =
-            MPMediaItemArtwork(boundsSize: preview.size) { _ in preview }
+        if let square = await squareTask.value {
+            info[MPMediaItemPropertyArtwork] =
+                MPMediaItemArtwork(boundsSize: square.size) { _ in square }
+        } else {
+            info[MPMediaItemPropertyArtwork] =
+                MPMediaItemArtwork(boundsSize: preview.size) { _ in preview }
+        }
         info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         PlaybackDiagnostics.note("锁屏封面：动态封面已发布")
@@ -482,11 +508,13 @@ final class NowPlayingManager {
         return body
     }
 
-    /// Animated-artwork identity. The v5 prefix is the synthesis version
-    /// (average-color gradient, 60fps video); Apple requires the ID to change whenever
-    /// the preview/video assets change, or the system keeps the old ones.
+    /// Animated-artwork identity. The v6 prefix is the synthesis version
+    /// (average-color gradient, 60fps bt709 video, publish-after-local);
+    /// Apple requires the ID to change whenever the preview/video assets
+    /// change, or the system keeps the old ones (including a cached
+    /// failure that left the lock screen as a card).
     private static func artworkID(for coverSource: URL) -> String {
-        "v5:" + coverSource.imageSourceURL.absoluteString
+        "v6:" + coverSource.imageSourceURL.absoluteString
     }
 
     private static func animatedArtworkFileURL(for artworkID: String, ext: String) -> URL {
