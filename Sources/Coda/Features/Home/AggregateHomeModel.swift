@@ -365,14 +365,20 @@ final class AggregateHomeModel: ObservableObject {
                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))
         case nil: break
         }
-        // NetEase heartbeat: signed-in only, seeded from the liked list via
-        // the plugin's intelligenceList (same path as CarPlay/playlist detail).
-        if home.isSignedIn, provider == .netease, provider.supports(.intelligenceList),
-           let liked = AggregateMode.shared.likedPlaylist(of: provider) {
+        // Cross-platform heartbeat, created once on the first signed-in home
+        // that can contribute: NetEase via intelligenceList, other platforms
+        // via similar songs from their liked list or their personal FM.
+        // Platforms without any of those capabilities contribute nothing.
+        let heartbeatProviders = AggregateMode.shared.providers.filter { candidate in
+            candidate.supports(.intelligenceList) || candidate.supports(.personalizedSuggestions)
+                || candidate.supports(.personalFM)
+        }
+        if home.isSignedIn, heartbeatProviders.first == provider {
+            let liked = AggregateMode.shared.likedPlaylist(of: provider)
             mixes.append(.init(id: "heartbeat:\(home.id)", provider: provider,
-                               coverURL: liked.coverURL?.resizedImageURL(512) ?? continuousCover,
+                               coverURL: liked?.coverURL?.resizedImageURL(512) ?? continuousCover,
                                headline: String(localized: "心动模式"), caption: String(localized: "连续推荐"),
-                               detail: String(localized: "你的红心歌曲和相似推荐"),
+                               detail: heartbeatProviders.map(\.name).joined(separator: "、"),
                                action: .heartbeat(provider)))
         }
         var covers = home.radars.prefix(3).map { radar in

@@ -200,25 +200,74 @@ private struct AggregateFeatureCard: View, Equatable {
             }
         }
     }
+    /// Cross-platform heartbeat: every signed-in platform contributes what it
+    /// actually supports — NetEase intelligenceList from the liked playlist,
+    /// others similar songs seeded by their liked songs, else personal FM.
+    /// Groups interleave so no platform monopolizes the queue; playback goes
+    /// through the resident plugin sources like any aggregate queue.
     private func startHeartbeat(provider: MusicProvider) {
         let mode = AggregateMode.shared
-        guard let liked = mode.likedPlaylist(of: provider) else {
-            ToastCenter.shared.show(String(localized: "未找到我喜欢的音乐")); return
+        let providers = mode.providers.filter { candidate in
+            candidate.supports(.intelligenceList) || candidate.supports(.personalizedSuggestions)
+                || candidate.supports(.personalFM)
         }
-        guard let seed = mode.likedIDs(of: provider).randomElement() else {
-            ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧")); return
+        guard !providers.isEmpty else {
+            ToastCenter.shared.show(String(localized: "心动模式暂时不可用")); return
         }
         Task {
-            do {
-                let tracks = try await MusicProviderContext.scope(provider) {
-                    try await MusicLibrary.intelligenceList(songID: seed, playlistID: liked.id)
+            let groups = await withTaskGroup(of: (Int, [Track]).self) { group in
+                for (index, candidate) in providers.enumerated() {
+                    group.addTask { (index, await Self.heartbeatTracks(of: candidate, mode: mode)) }
                 }
-                guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用")); return
+                var results: [Int: [Track]] = [:]
+                for await (index, tracks) in group where !tracks.isEmpty { results[index] = tracks }
+                return providers.indices.compactMap { results[$0] }
+            }
+            var seen = Set<String>()
+            var tracks: [Track] = []
+            for index in 0..<(groups.map(\.count).max() ?? 0) {
+                for group in groups where group.indices.contains(index) {
+                    let track = group[index]
+                    if seen.insert("\(track.provider.rawValue):\(track.id)").inserted { tracks.append(track) }
                 }
-                player.play(tracks: tracks, source: .playlist(liked.id), context: .heartbeat)
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
-            } catch { ToastCenter.shared.show(error.localizedDescription) }
+            }
+            guard !tracks.isEmpty else {
+                ToastCenter.shared.show(String(localized: "心动模式暂时不可用")); return
+            }
+            player.play(tracks: tracks, source: .none, context: .heartbeat)
+            ToastCenter.shared.show(String(localized: "已开启心动模式"))
+        }
+    }
+
+    private static func heartbeatTracks(of provider: MusicProvider, mode: AggregateMode) async -> [Track] {
+        await MusicProviderContext.scope(provider) {
+            if provider.supports(.intelligenceList),
+               let liked = mode.likedPlaylist(of: provider),
+               let seed = mode.likedIDs(of: provider).randomElement(),
+               let tracks = try? await MusicLibrary.intelligenceList(songID: seed, playlistID: liked.id),
+               !tracks.isEmpty {
+                return tracks
+            }
+            if provider.supports(.personalizedSuggestions) {
+                let seeds = Array(mode.likedIDs(of: provider).shuffled().prefix(3))
+                if !seeds.isEmpty {
+                    let groups = await withTaskGroup(of: [Track].self) { group in
+                        for seed in seeds {
+                            group.addTask { (try? await MusicLibrary.similarSongs(id: seed, limit: 12)) ?? [] }
+                        }
+                        var all: [[Track]] = []
+                        for await tracks in group where !tracks.isEmpty { all.append(tracks) }
+                        return all
+                    }
+                    let tracks = HomeSongSuggestionSelection.select(groups, excluding: mode.likedIDs(of: provider))
+                    if !tracks.isEmpty { return tracks }
+                }
+            }
+            if provider.supports(.personalFM),
+               let tracks = try? await MusicLibrary.personalFM(), !tracks.isEmpty {
+                return tracks
+            }
+            return []
         }
     }
 }
