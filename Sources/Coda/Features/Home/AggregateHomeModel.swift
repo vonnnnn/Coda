@@ -315,8 +315,16 @@ final class AggregateHomeModel: ObservableObject {
     var featureSlots: [AggregateFeatureSlot] {
         if let cachedFeatureSlots { return cachedFeatureSlots }
         let groups = homes.map(featureSlots)
-        let slots = (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
+        var slots = (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
             groups.compactMap { $0.indices.contains(index) ? $0[index] : nil }
+        }
+        // NetEase heartbeat leads the row when signed in; absent otherwise,
+        // so signed-out pages keep their original order with no placeholder.
+        if let index = slots.firstIndex(where: { slot in
+            if case .heartbeat = slot.feature?.action { return true }
+            return false
+        }), index > 0 {
+            slots.insert(slots.remove(at: index), at: 0)
         }
         cachedFeatureSlots = slots
         return slots
