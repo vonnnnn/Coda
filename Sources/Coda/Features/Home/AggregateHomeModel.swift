@@ -365,20 +365,22 @@ final class AggregateHomeModel: ObservableObject {
                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))
         case nil: break
         }
-        // Cross-platform heartbeat, created once on the first signed-in home
-        // that can contribute: NetEase via intelligenceList, other platforms
-        // via similar songs from their liked list or their personal FM.
-        // Platforms without any of those capabilities contribute nothing.
+        // Cross-platform heartbeat from every platform's liked (红心) songs:
+        // NetEase via intelligenceList seeded by liked songs, other platforms
+        // via similar songs seeded by their liked list. Personal FM is not
+        // a liked-song recommendation and never contributes here; platforms
+        // without liked songs or a seedable capability do not participate.
         let heartbeatProviders = AggregateMode.shared.providers.filter { candidate in
-            candidate.supports(.intelligenceList) || candidate.supports(.personalizedSuggestions)
-                || candidate.supports(.personalFM)
+            (candidate.supports(.intelligenceList) || candidate.supports(.personalizedSuggestions))
+                && !AggregateMode.shared.likedIDs(of: candidate).isEmpty
         }
-        if home.isSignedIn, heartbeatProviders.first == provider {
+        if home.isSignedIn, !heartbeatProviders.isEmpty,
+           AggregateMode.shared.providers.first(where: { heartbeatProviders.contains($0) }) == provider {
             let liked = AggregateMode.shared.likedPlaylist(of: provider)
             mixes.append(.init(id: "heartbeat:\(home.id)", provider: provider,
                                coverURL: liked?.coverURL?.resizedImageURL(512) ?? continuousCover,
                                headline: String(localized: "心动模式"), caption: String(localized: "连续推荐"),
-                               detail: heartbeatProviders.map(\.name).joined(separator: "、"),
+                               detail: String(localized: "综合\(heartbeatProviders.map(\.name).joined(separator: "、"))红心歌曲推荐"),
                                action: .heartbeat(provider)))
         }
         var covers = home.radars.prefix(3).map { radar in

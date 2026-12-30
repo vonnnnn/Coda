@@ -200,19 +200,22 @@ private struct AggregateFeatureCard: View, Equatable {
             }
         }
     }
-    /// Cross-platform heartbeat: every signed-in platform contributes what it
-    /// actually supports — NetEase intelligenceList from the liked playlist,
-    /// others similar songs seeded by their liked songs, else personal FM.
+    /// Cross-platform heartbeat from liked (红心) songs only: every signed-in
+    /// platform with liked songs contributes recommendations seeded by them —
+    /// NetEase intelligenceList from the liked playlist, others similar songs
+    /// seeded by their liked list. Personal FM is not a liked-song
+    /// recommendation and is never used here, not even as a fallback;
+    /// platforms without liked songs do not participate.
     /// Groups interleave so no platform monopolizes the queue; playback goes
     /// through the resident plugin sources like any aggregate queue.
     private func startHeartbeat(provider: MusicProvider) {
         let mode = AggregateMode.shared
         let providers = mode.providers.filter { candidate in
-            candidate.supports(.intelligenceList) || candidate.supports(.personalizedSuggestions)
-                || candidate.supports(.personalFM)
+            (candidate.supports(.intelligenceList) || candidate.supports(.personalizedSuggestions))
+                && !mode.likedIDs(of: candidate).isEmpty
         }
         guard !providers.isEmpty else {
-            ToastCenter.shared.show(String(localized: "心动模式暂时不可用")); return
+            ToastCenter.shared.show(String(localized: "各平台暂无红心歌曲，心动模式不可用")); return
         }
         Task {
             let groups = await withTaskGroup(of: (Int, [Track]).self) { group in
@@ -242,11 +245,23 @@ private struct AggregateFeatureCard: View, Equatable {
     private static func heartbeatTracks(of provider: MusicProvider, mode: AggregateMode) async -> [Track] {
         await MusicProviderContext.scope(provider) {
             if provider.supports(.intelligenceList),
-               let liked = mode.likedPlaylist(of: provider),
-               let seed = mode.likedIDs(of: provider).randomElement(),
-               let tracks = try? await MusicLibrary.intelligenceList(songID: seed, playlistID: liked.id),
-               !tracks.isEmpty {
-                return tracks
+               let liked = mode.likedPlaylist(of: provider) {
+                // Several liked seeds, so the queue reflects the whole
+                // liked list rather than one random song.
+                let seeds = Array(mode.likedIDs(of: provider).shuffled().prefix(3))
+                let groups = await withTaskGroup(of: [Track].self) { group in
+                    for seed in seeds {
+                        group.addTask {
+                            (try? await MusicLibrary.intelligenceList(songID: seed, playlistID: liked.id)) ?? []
+                        }
+                    }
+                    var all: [[Track]] = []
+                    for await tracks in group where !tracks.isEmpty { all.append(tracks) }
+                    return all
+                }
+                var seen = Set<Int>()
+                let tracks = groups.flatMap { $0 }.filter { seen.insert($0.id).inserted }
+                if !tracks.isEmpty { return tracks }
             }
             if provider.supports(.personalizedSuggestions) {
                 let seeds = Array(mode.likedIDs(of: provider).shuffled().prefix(3))
@@ -263,10 +278,7 @@ private struct AggregateFeatureCard: View, Equatable {
                     if !tracks.isEmpty { return tracks }
                 }
             }
-            if provider.supports(.personalFM),
-               let tracks = try? await MusicLibrary.personalFM(), !tracks.isEmpty {
-                return tracks
-            }
+            // No personal-FM fallback: heartbeat is liked-song based only.
             return []
         }
     }
